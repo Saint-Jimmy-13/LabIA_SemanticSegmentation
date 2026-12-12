@@ -23,8 +23,28 @@ from src.config import (
 )
 
 
-def load_split_file(split_path: str | Path) -> list[tuple[str, str]]:
-    """Read whitespace-separated ``(image_rel_path, label_rel_path)`` pairs."""
+def resolve_safe_path(data_root: str | Path, rel_path: str) -> Path:
+    """Resolve ``rel_path`` under ``data_root``, rejecting absolute or escaping paths."""
+    candidate = Path(rel_path)
+    if candidate.is_absolute():
+        raise ValueError(f"Split entry must be a relative path, got absolute path: {rel_path!r}")
+    root_resolved = Path(data_root).resolve()
+    target_resolved = (root_resolved / candidate).resolve()
+    if not target_resolved.is_relative_to(root_resolved):
+        raise ValueError(
+            f"Split entry {rel_path!r} escapes data_root {str(data_root)!r}."
+        )
+    return target_resolved
+
+
+def load_split_file(
+    split_path: str | Path,
+    data_root: Optional[str | Path] = None,
+) -> list[tuple[str, str]]:
+    """Read whitespace-separated ``(image_rel_path, label_rel_path)`` pairs.
+
+    When ``data_root`` is provided, validates that every entry stays within ``data_root``.
+    """
     path = Path(split_path)
     if not path.is_file():
         raise FileNotFoundError(f"Split file not found: {path}")
@@ -40,6 +60,9 @@ def load_split_file(split_path: str | Path) -> list[tuple[str, str]]:
                 raise ValueError(
                     f"Malformed split entry at {path}:{line_num} (expected 2 paths, got {len(parts)})."
                 )
+            if data_root is not None:
+                resolve_safe_path(data_root, parts[0])
+                resolve_safe_path(data_root, parts[1])
             pairs.append((parts[0], parts[1]))
     if not pairs:
         raise ValueError(f"Split file is empty: {path}")
@@ -111,7 +134,7 @@ class DynamicEarthNetDataset(Dataset):
         self.std = torch.tensor(std, dtype=torch.float32).view(-1, 1, 1)
 
         split_path = self.data_root / split_dir / f"{mode}.txt"
-        self.samples = load_split_file(split_path)
+        self.samples = load_split_file(split_path, data_root=self.data_root)
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -173,8 +196,8 @@ class DynamicEarthNetDataset(Dataset):
 
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
         img_rel, label_rel = self.samples[index]
-        img_path = self.data_root / img_rel
-        label_path = self.data_root / label_rel
+        img_path = resolve_safe_path(self.data_root, img_rel)
+        label_path = resolve_safe_path(self.data_root, label_rel)
 
         with rasterio.open(img_path) as src:
             # Read first 4 bands in native BGRN order -> shape (4, H, W)
@@ -213,7 +236,7 @@ def compute_channel_stats(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Compute per-band mean and standard deviation across a split of GeoTIFF images."""
     root = Path(data_root)
-    samples = load_split_file(split_file)
+    samples = load_split_file(split_file, data_root=root)
 
     band_sum = np.zeros(num_bands, dtype=np.float64)
     band_sq_sum = np.zeros(num_bands, dtype=np.float64)
@@ -221,7 +244,7 @@ def compute_channel_stats(
 
     iterator = tqdm(samples, desc="Computing stats", leave=False) if show_progress else samples
     for img_rel, _ in iterator:
-        with rasterio.open(root / img_rel) as src:
+        with rasterio.open(resolve_safe_path(root, img_rel)) as src:
             img = src.read(list(range(1, num_bands + 1))).astype(np.float64)
         band_sum += img.sum(axis=(1, 2))
         band_sq_sum += (img**2).sum(axis=(1, 2))
@@ -246,7 +269,7 @@ def compute_class_counts(
     samples = dataset.samples
     iterator = tqdm(samples, desc="Counting pixels", leave=False) if show_progress else samples
     for _, label_rel in iterator:
-        with rasterio.open(dataset.data_root / label_rel) as src:
+        with rasterio.open(resolve_safe_path(dataset.data_root, label_rel)) as src:
             label_np = src.read()
         mask_np = decode_onehot_label(
             label_np,
@@ -275,8 +298,10 @@ def compute_class_weights(
     Modes:
         - ``log_inverse`` (recommended): ``1 / log(log_offset + freq)`` (ENet-style dampening).
         - ``sqrt_inverse``: ``1 / sqrt(freq)``.
-        - ``median_frequency``: ``median(freq) / freq``.
-        - ``inverse``: ``1 / freq`` (raw inverse frequency, normalized).
+        - ``inverse``: ``1 / freq`` (raw inverse frequency, normalized to mean 1.0).
+        - ``median_frequency``: ``median(freq) / freq`` (note: equivalent to ``inverse``
+          after mean-1 normalization and under PyTorch's weighted CrossEntropyLoss, kept
+          as a named alias for compatibility).
     """
     counts = np.asarray(class_counts, dtype=np.float64)
     if counts.ndim != 1 or counts.size == 0:

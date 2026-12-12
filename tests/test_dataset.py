@@ -15,6 +15,7 @@ from src.dataset import (
     compute_class_counts,
     compute_class_weights,
     decode_onehot_label,
+    load_split_file,
 )
 
 
@@ -101,3 +102,18 @@ def test_channel_stats_and_class_weights(synthetic_dataset_root: Path) -> None:
         assert weights.shape == (6,)
         assert torch.isfinite(weights).all()
         assert weights.mean().item() == pytest.approx(1.0, rel=1e-5)
+
+
+def test_split_file_rejects_path_traversal(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+
+    escape_split = tmp_path / "escape.txt"
+    escape_split.write_text("../outside.tif labels/ok.tif\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="escapes data_root"):
+        load_split_file(escape_split, data_root=root)
+
+    abs_split = tmp_path / "abs.txt"
+    abs_split.write_text("/etc/passwd labels/ok.tif\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="relative path"):
+        load_split_file(abs_split, data_root=root)

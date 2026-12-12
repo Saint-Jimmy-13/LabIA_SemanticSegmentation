@@ -238,7 +238,7 @@ def fit(
             config.resume_from,
             model=model,
             optimizer=optimizer,
-            scheduler=scheduler,
+            scheduler=None,
             map_location=device,
         )
         start_epoch = int(ckpt.get("epoch", 0))
@@ -248,6 +248,34 @@ def fit(
             for key in history:
                 if key in ckpt["history"]:
                     history[key] = list(ckpt["history"][key])
+
+        sched_state = ckpt.get("scheduler_state_dict")
+        if isinstance(sched_state, dict):
+            if config.scheduler_type == "cosine":
+                prev_t_max = int(sched_state.get("T_max", 0))
+                prev_last_epoch = int(sched_state.get("last_epoch", start_epoch))
+                if prev_t_max > 0 and prev_last_epoch < prev_t_max:
+                    # Resuming mid-cycle: restore the exact remaining cosine schedule.
+                    scheduler = optim.lr_scheduler.CosineAnnealingLR(
+                        optimizer,
+                        T_max=prev_t_max,
+                        eta_min=float(sched_state.get("eta_min", config.lr * 1e-2)),
+                    )
+                    scheduler.load_state_dict(sched_state)
+                else:
+                    # Previous cosine cycle already finished: continue decaying monotonically
+                    # from the restored optimizer LR rather than wrapping back upward.
+                    restored_lr = float(optimizer.param_groups[0]["lr"])
+                    for group in optimizer.param_groups:
+                        group["initial_lr"] = restored_lr
+                    scheduler = optim.lr_scheduler.CosineAnnealingLR(
+                        optimizer,
+                        T_max=max(config.epochs, 1),
+                        eta_min=min(restored_lr * 0.1, config.lr * 1e-2),
+                    )
+            else:
+                scheduler.load_state_dict(sched_state)
+
         extra = ckpt.get("extra", {})
         if amp_enabled and isinstance(extra, dict) and "scaler_state_dict" in extra:
             scaler.load_state_dict(extra["scaler_state_dict"])

@@ -103,3 +103,49 @@ def test_end_to_end_train_resume_and_evaluate(synthetic_dataset_root: Path, tmp_
     assert payload["split"] == "test"
     assert len(payload["confusion_matrix"]) == 6
     assert 0.0 <= payload["pixel_accuracy"] <= 1.0
+
+
+def test_cosine_resume_does_not_wrap_lr_upward(synthetic_dataset_root: Path, tmp_path: Path) -> None:
+    out_dir = tmp_path / "cosine_run"
+    cfg = TrainConfig(
+        data_root=synthetic_dataset_root,
+        output_dir=out_dir,
+        crop_size=32,
+        augmentation=False,
+        base_channels=8,
+        epochs=2,
+        batch_size=2,
+        val_batch_size=1,
+        lr=1e-2,
+        scheduler_type="cosine",
+        class_weight_mode="none",
+        save_every=0,
+        use_amp=False,
+        seed=11,
+    )
+    res1 = fit(cfg, device=torch.device("cpu"))
+    assert len(res1["history"]["lr"]) == 2
+
+    cfg_resume = TrainConfig(
+        data_root=synthetic_dataset_root,
+        output_dir=out_dir,
+        crop_size=32,
+        augmentation=False,
+        base_channels=8,
+        epochs=2,
+        batch_size=2,
+        val_batch_size=1,
+        lr=1e-2,
+        scheduler_type="cosine",
+        class_weight_mode="none",
+        save_every=0,
+        use_amp=False,
+        seed=11,
+        resume_from=res1["last_checkpoint"],
+    )
+    res2 = fit(cfg_resume, device=torch.device("cpu"))
+    lrs = res2["history"]["lr"]
+    assert len(lrs) == 4
+    # Learning rate must never bounce upward when continuing past T_max
+    for prev_lr, next_lr in zip(lrs, lrs[1:]):
+        assert next_lr <= prev_lr + 1e-12

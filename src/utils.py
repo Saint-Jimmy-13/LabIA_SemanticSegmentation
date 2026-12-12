@@ -51,11 +51,11 @@ def save_checkpoint(
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
 
     payload: Dict[str, Any] = {
-        "epoch": epoch,
+        "epoch": int(epoch),
         "model_state_dict": model.state_dict(),
-        "best_metric": best_metric,
-        "monitor_metric": monitor_metric,
-        "history": history or {},
+        "best_metric": None if best_metric is None else float(best_metric),
+        "monitor_metric": str(monitor_metric),
+        "history": {k: [float(v) for v in vals] for k, vals in (history or {}).items()},
     }
     if optimizer is not None:
         payload["optimizer_state_dict"] = optimizer.state_dict()
@@ -74,17 +74,19 @@ def load_checkpoint(
     optimizer: Optional[torch.optim.Optimizer] = None,
     scheduler: Optional[Any] = None,
     map_location: str | torch.device = "cpu",
+    weights_only: bool = True,
 ) -> Dict[str, Any]:
     """Load model weights (and optionally optimizer & scheduler state) from a checkpoint.
 
-    Supports both full checkpoint dictionaries saved by `save_checkpoint` and
-    raw `state_dict` files for backwards compatibility.
+    Uses ``weights_only=True`` by default to prevent arbitrary pickle deserialization.
+    Supports both full checkpoint dictionaries saved by ``save_checkpoint`` and
+    raw ``state_dict`` files for backwards compatibility.
     """
     ckpt_path = Path(path)
     if not ckpt_path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
-    checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=False)
+    checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=weights_only)
 
     if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
         model.load_state_dict(checkpoint["model_state_dict"])
