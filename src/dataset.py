@@ -239,15 +239,21 @@ def compute_class_counts(
     ignore_index: int = IGNORE_INDEX,
     show_progress: bool = False,
 ) -> Tuple[np.ndarray, int]:
-    """Count exact valid pixels per class (and ignored pixels) across a dataset."""
+    """Count exact valid pixels per class (and ignored pixels) directly from label GeoTIFFs."""
     counts = np.zeros(num_classes, dtype=np.int64)
     ignored_count = 0
 
-    indices = range(len(dataset))
-    iterator = tqdm(indices, desc="Counting pixels", leave=False) if show_progress else indices
-    for idx in iterator:
-        _, mask = dataset[idx]
-        mask_np = mask.numpy()
+    samples = dataset.samples
+    iterator = tqdm(samples, desc="Counting pixels", leave=False) if show_progress else samples
+    for _, label_rel in iterator:
+        with rasterio.open(dataset.data_root / label_rel) as src:
+            label_np = src.read()
+        mask_np = decode_onehot_label(
+            label_np,
+            num_raw_classes=dataset.num_raw_classes,
+            ignored_raw_class_idx=dataset.ignored_raw_class_idx,
+            ignore_index=ignore_index,
+        )
         ignored_count += int((mask_np == ignore_index).sum())
         valid = mask_np[(mask_np >= 0) & (mask_np < num_classes)]
         if valid.size > 0:

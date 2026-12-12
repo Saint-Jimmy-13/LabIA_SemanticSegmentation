@@ -84,12 +84,15 @@ class TrainConfig:
     # Optimization
     epochs: int = 40
     batch_size: int = 4
+    val_batch_size: int = 1
     num_workers: int = 0
     lr: float = 1e-3
     weight_decay: float = 1e-4
+    scheduler_type: str = "cosine"  # "cosine" or "step"
     lr_step_size: int = 10
     lr_gamma: float = 0.5
     class_weight_mode: str = "none"  # "none", "log_inverse", "sqrt_inverse", "median_frequency", "inverse"
+    use_amp: bool = True
 
     # Checkpointing & reproducibility
     seed: int = 42

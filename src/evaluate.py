@@ -29,16 +29,19 @@ def evaluate_model(
     *,
     num_classes: int = NUM_CLASSES,
     ignore_index: int = IGNORE_INDEX,
+    use_amp: bool = True,
     show_progress: bool = False,
 ) -> Dict[str, Any]:
     """Evaluate a trained segmentation model on a DataLoader."""
     model.eval()
+    amp_enabled = use_amp and device.type == "cuda"
     metrics = SegmentationMetrics(num_classes=num_classes, ignore_index=ignore_index)
 
     iterator = tqdm(dataloader, desc="Eval", leave=False) if show_progress else dataloader
     for images, masks in iterator:
         images = images.to(device, non_blocking=True)
-        logits = model(images)
+        with torch.amp.autocast(device_type=device.type, enabled=amp_enabled):
+            logits = model(images)
         preds = torch.argmax(logits, dim=1)
         metrics.update(preds, masks)
 
@@ -68,11 +71,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--split", choices=["val", "test"], default="test")
     parser.add_argument("--split-dir", type=str, default="temp")
-    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--resize-size", type=int, default=None)
     parser.add_argument("--base-channels", type=int, default=64)
     parser.add_argument("--upsample-mode", choices=["transpose", "bilinear"], default="transpose")
+    parser.add_argument("--no-amp", action="store_true", help="Disable CUDA automatic mixed precision.")
+    parser.add_argument("--sample-index", type=int, default=0, help="Dataset index to visualize when saving plots.")
     parser.add_argument("--save-dir", type=Path, default=None, help="Optional directory to save JSON metrics and plots.")
     return parser
 
@@ -105,7 +110,9 @@ def main(argv: Optional[list[str]] = None) -> None:
     ).to(device)
     load_checkpoint(args.checkpoint, model=model, map_location=device)
 
-    results = evaluate_model(model, dataloader, device, show_progress=True)
+    results = evaluate_model(
+        model, dataloader, device, use_amp=not args.no_amp, show_progress=True
+    )
     print(format_metrics_report(results))
 
     if args.save_dir is not None:
@@ -132,9 +139,11 @@ def main(argv: Optional[list[str]] = None) -> None:
             show=False,
         )
 
-        sample_img, sample_mask = dataset[0]
+        sample_idx = min(max(args.sample_index, 0), len(dataset) - 1)
+        sample_img, sample_mask = dataset[sample_idx]
         model.eval()
-        with torch.no_grad():
+        amp_enabled = (not args.no_amp) and device.type == "cuda"
+        with torch.no_grad(), torch.amp.autocast(device_type=device.type, enabled=amp_enabled):
             pred_mask = model(sample_img.unsqueeze(0).to(device)).argmax(dim=1).squeeze(0).cpu()
         plot_prediction(
             sample_img,
